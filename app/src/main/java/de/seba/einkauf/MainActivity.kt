@@ -33,6 +33,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -70,8 +71,16 @@ class MainActivity : ComponentActivity() {
     private val handler = Handler(Looper.getMainLooper())
 
     // Zustand
-    private val rows = mutableListOf<Row>()
-    private var weeks = 4
+    private val monthRows = mutableListOf<Row>()
+    private var monthWeeks = 4
+    // Bearbeiten einer gespeicherten Liste: eigene Zeilen, der laufende Monat bleibt unberührt
+    private var editId: String? = null
+    private val tplRows = mutableListOf<Row>()
+    private var tplWeeks = 4
+    private val rows: MutableList<Row> get() = if (editId != null) tplRows else monthRows
+    private var weeks: Int
+        get() = if (editId != null) tplWeeks else monthWeeks
+        set(v) { if (editId != null) tplWeeks = v else monthWeeks = v }
     private var checked = mutableSetOf<String>()
     private var bought = mutableMapOf<String, Int>() // teilweise gekauft: key -> Anzahl
     private var tab = 0 // 0 = Monat, 1..weeks = Woche
@@ -142,7 +151,12 @@ class MainActivity : ComponentActivity() {
         setContentView(root)
 
         monthView = buildMonthView()
+        onBackPressedDispatcher.addCallback(this, backFromEditor)
         render()
+    }
+
+    private val backFromEditor = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() { closeEditor(); render() }
     }
 
     override fun onResume() {
@@ -195,7 +209,7 @@ class MainActivity : ComponentActivity() {
     }
 
     /** Speichert den aktuellen Stand (mit Zeitstempeln für den Abgleich). */
-    private fun saveRows() = commit()
+    private fun saveRows() { if (editId != null) saveEditor(); commit() }
 
     private fun commit() {
         val next = buildDoc(doc)
@@ -223,7 +237,7 @@ class MainActivity : ComponentActivity() {
         val now = System.currentTimeMillis()
         val d = SyncDoc.merge(prev, null, now)
         val items = d.getJSONObject("items")
-        val live = rows.filter { it.name.isNotBlank() }
+        val live = monthRows.filter { it.name.isNotBlank() }
         val liveIds = live.map { it.id }.toSet()
         for (r in live) {
             val o = rowJson(r)
@@ -254,7 +268,7 @@ class MainActivity : ComponentActivity() {
         for (k in bo.keys().asSequence().toList()) {
             if (bo.getJSONObject(k).optInt("n") > 0 && (bought[k] ?: 0) == 0) bo.put(k, JSONObject().put("n", 0).put("t", now))
         }
-        if (d.getJSONObject("weeks").optInt("v", 4) != weeks) d.put("weeks", JSONObject().put("v", weeks).put("t", now))
+        if (d.getJSONObject("weeks").optInt("v", 4) != monthWeeks) d.put("weeks", JSONObject().put("v", monthWeeks).put("t", now))
         return d
     }
 
@@ -262,28 +276,195 @@ class MainActivity : ComponentActivity() {
     private fun stateFromDoc() {
         val items = doc.getJSONObject("items")
         val ids = SyncDoc.normalizeOrder(doc.getJSONObject("order").optJSONArray("ids"), items)
-        rows.clear()
-        for (id in ids) {
-            val o = items.getJSONObject(id)
-            val w = o.optJSONArray("weeks")
-            rows += Row(
-                id = id,
-                qty = o.optInt("qty", 1).coerceAtLeast(1),
-                name = o.optString("name", ""),
-                have = o.optInt("have", 0).coerceAtLeast(0),
-                weeksSel = if (w == null) emptySet() else (0 until w.length()).map { w.optInt(it) }.filter { it > 0 }.toSet(),
-                perPack = if (o.has("perPack") && !o.isNull("perPack")) o.optDouble("perPack") else null,
-                perDay = if (o.has("perDay") && !o.isNull("perDay")) o.optDouble("perDay") else null,
-                days = if (o.has("days") && !o.isNull("days")) o.optInt("days") else null,
-            )
-        }
-        rows.removeAll { it.name.isBlank() }
+        monthRows.clear()
+        for (id in ids) monthRows += rowFrom(id, items.getJSONObject(id))
+        monthRows.removeAll { it.name.isBlank() }
         val ch = doc.getJSONObject("checked")
         checked = ch.keys().asSequence().filter { ch.getJSONObject(it).optBoolean("v") }.toMutableSet()
         val bo = doc.getJSONObject("bought")
         bought = bo.keys().asSequence().filter { bo.getJSONObject(it).optInt("n") > 0 }
             .associateWith { bo.getJSONObject(it).optInt("n") }.toMutableMap()
-        weeks = doc.getJSONObject("weeks").optInt("v", 4).coerceIn(4, 5)
+        monthWeeks = doc.getJSONObject("weeks").optInt("v", 4).coerceIn(4, 5)
+    }
+
+    private fun rowFrom(id: String, o: JSONObject): Row {
+        val w = o.optJSONArray("weeks")
+        return Row(
+            id = id,
+            qty = o.optInt("qty", 1).coerceAtLeast(1),
+            name = o.optString("name", ""),
+            have = o.optInt("have", 0).coerceAtLeast(0),
+            weeksSel = if (w == null) emptySet() else (0 until w.length()).map { w.optInt(it) }.filter { it > 0 }.toSet(),
+            perPack = if (o.has("perPack") && !o.isNull("perPack")) o.optDouble("perPack") else null,
+            perDay = if (o.has("perDay") && !o.isNull("perDay")) o.optDouble("perDay") else null,
+            days = if (o.has("days") && !o.isNull("days")) o.optInt("days") else null,
+        )
+    }
+
+    // ---------- Gespeicherte Listen ----------
+
+    private fun template(id: String): JSONObject? =
+        doc.getJSONObject("templates").optJSONObject(id)?.takeIf { !it.optBoolean("del") }
+
+    private fun putTemplate(id: String, o: JSONObject) {
+        doc.getJSONObject("templates").put(id, o.put("t", System.currentTimeMillis()))
+        prefs.edit().putString("doc", doc.toString()).apply()
+        scheduleSync(700)
+    }
+
+    /** Zeilen als Vorlage: ohne "schon da" und ohne Haken. */
+    private fun templateItems(rs: List<Row>): JSONArray {
+        val a = JSONArray()
+        for (r in rs) if (r.name.isNotBlank()) a.put(rowJson(r).apply { remove("have"); put("id", r.id) })
+        return a
+    }
+
+    private fun templateFromMonth(name: String, created: Long): JSONObject = JSONObject()
+        .put("name", name).put("weeks", monthWeeks).put("created", created).put("items", templateItems(monthRows))
+
+    private fun readTemplate(o: JSONObject) {
+        tplRows.clear()
+        val a = o.optJSONArray("items") ?: JSONArray()
+        for (i in 0 until a.length()) {
+            val x = a.getJSONObject(i)
+            tplRows += rowFrom(x.optString("id").ifEmpty { UUID.randomUUID().toString() }, x)
+        }
+        tplWeeks = o.optInt("weeks", 4).coerceIn(4, 5)
+    }
+
+    private fun openEditor(id: String) {
+        val o = template(id) ?: return
+        saveRows()
+        readTemplate(o)
+        editId = id
+        tab = 0
+        backFromEditor.isEnabled = true
+        monthView = buildMonthView()
+        render()
+    }
+
+    private fun closeEditor(save: Boolean = true) {
+        if (editId == null) return
+        hideKeyboard()
+        if (save) saveRows()
+        editId = null
+        backFromEditor.isEnabled = false
+        monthView = buildMonthView()
+    }
+
+    private fun saveEditor() {
+        val id = editId ?: return
+        val old = template(id) ?: return
+        val next = SyncDoc.copy(old).put("weeks", tplWeeks).put("items", templateItems(tplRows))
+        if (SyncDoc.canon(next) != SyncDoc.canon(old)) putTemplate(id, next)
+    }
+
+    private fun loadTemplate(id: String) {
+        val o = template(id) ?: return
+        checked.clear(); bought.clear()
+        monthRows.clear()
+        val a = o.optJSONArray("items") ?: JSONArray()
+        for (i in 0 until a.length()) monthRows += rowFrom(UUID.randomUUID().toString(), a.getJSONObject(i))
+        monthWeeks = o.optInt("weeks", 4).coerceIn(4, 5)
+        commit()
+        tab = 0
+        render()
+        toast("Geladen")
+    }
+
+    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+
+    private fun countLabel(n: Int) = "$n Artikel"
+
+    private fun savedDialog() {
+        saveRows()
+        val lists = SyncDoc.savedLists(doc)
+        val b = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle("Gespeicherte Listen")
+            .setNegativeButton("Schließen", null)
+        if (lists.isEmpty()) b.setMessage("Noch nichts gespeichert. Speichere die aktuelle Monatsliste, dann kannst du sie nächsten Monat wieder laden.")
+        else b.setItems(lists.map { (_, o) -> "${o.optString("name")}  (${countLabel(o.optJSONArray("items")?.length() ?: 0)})" }.toTypedArray()) { _, i ->
+            listDialog(lists[i].first)
+        }
+        if (monthRows.any { it.name.isNotBlank() }) b.setPositiveButton("Aktuelle speichern …") { _, _ ->
+            nameDialog("Aktuelle Liste speichern", "", null) { name ->
+                putTemplate(UUID.randomUUID().toString(), templateFromMonth(name, System.currentTimeMillis()))
+                toast("Gespeichert")
+            }
+        }
+        b.show()
+    }
+
+    private fun listDialog(id: String) {
+        val o = template(id) ?: return
+        val name = o.optString("name")
+        val n = monthRows.count { it.name.isNotBlank() }
+        val acts = mutableListOf<Pair<String, () -> Unit>>()
+        acts += "Als Monatsliste laden …" to {
+            confirm("„$name“ laden?", "Die aktuelle Monatsliste wird auf beiden Handys ersetzt. Haken und „da“ sind danach leer.", "Laden") { loadTemplate(id) }
+        }
+        acts += "Bearbeiten" to { openEditor(id) }
+        if (n > 0) acts += "Mit aktueller Monatsliste überschreiben …" to {
+            confirm("„$name“ überschreiben?", "Der gespeicherte Stand wird durch die aktuelle Monatsliste ersetzt (${countLabel(n)}).", "Überschreiben") {
+                putTemplate(id, templateFromMonth(name, o.optLong("created", 0L))); toast("Gespeichert")
+            }
+        }
+        acts += "Kopieren …" to {
+            nameDialog("Liste kopieren", "$name 2", null) { nn ->
+                putTemplate(UUID.randomUUID().toString(), SyncDoc.copy(o).put("name", nn).put("created", System.currentTimeMillis())); toast("Gespeichert")
+            }
+        }
+        acts += "Umbenennen …" to {
+            nameDialog("Liste umbenennen", name, id) { nn -> template(id)?.let { putTemplate(id, SyncDoc.copy(it).put("name", nn)) } }
+        }
+        acts += "Löschen …" to {
+            confirm("„$name“ löschen?", "Die gespeicherte Liste wird auf beiden Handys gelöscht. Der aktuelle Monat bleibt.", "Löschen") {
+                putTemplate(id, JSONObject().put("del", true))
+            }
+        }
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(name)
+            .setItems(acts.map { it.first }.toTypedArray()) { _, i -> acts[i].second() }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    private fun confirm(title: String, message: String, ok: String, onOk: () -> Unit) {
+        AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(title).setMessage(message)
+            .setPositiveButton(ok) { _, _ -> onOk() }
+            .setNegativeButton("Abbrechen", null)
+            .show()
+    }
+
+    private fun nameDialog(title: String, initial: String, ownId: String?, onOk: (String) -> Unit) {
+        val input = EditText(this).apply {
+            setText(initial)
+            hint = "z. B. Standard-Monat"
+            isSingleLine = true
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setSelectAllOnFocus(true)
+        }
+        val wrap = FrameLayout(this).apply { setPadding(dp(24), dp(8), dp(24), 0); addView(input) }
+        val d = AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
+            .setTitle(title).setView(wrap)
+            .setPositiveButton("Speichern", null)
+            .setNegativeButton("Abbrechen", null)
+            .create()
+        d.setOnShowListener {
+            input.requestFocus()
+            d.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE)
+            d.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                val name = Planner.normalize(input.text.toString())
+                when {
+                    name.isEmpty() -> input.error = "Bitte einen Namen eingeben"
+                    SyncDoc.savedLists(doc).any { it.first != ownId && it.second.optString("name").equals(name, ignoreCase = true) } ->
+                        input.error = "Diesen Namen gibt es schon"
+                    else -> { d.dismiss(); onOk(name) }
+                }
+            }
+        }
+        d.show()
     }
 
     // ---------- Abgleich ----------
@@ -301,7 +482,7 @@ class MainActivity : ComponentActivity() {
             scheduleSync(2500); return
         }
         handler.removeCallbacks(saveRowsTask)
-        commit()
+        saveRows()
         syncing = true
         if (lastSync == 0L) setSyncState("busy")
         val local = SyncDoc.copy(doc)
@@ -338,13 +519,17 @@ class MainActivity : ComponentActivity() {
     /** Stand vom Server einarbeiten; eigene Änderungen von eben bleiben erhalten. */
     private fun applyRemote(m: JSONObject) {
         handler.removeCallbacks(saveRowsTask)
-        commit()
+        saveRows()
         val next = SyncDoc.merge(doc, m)
         if (SyncDoc.canon(next) == SyncDoc.canon(doc)) return
         doc = next
         prefs.edit().putString("doc", doc.toString()).apply()
         stateFromDoc()
-        if (tab > weeks) tab = weeks
+        editId?.let { id ->
+            val o = template(id)
+            if (o != null) readTemplate(o) else closeEditor(save = false) // auf dem anderen Handy gelöscht
+        }
+        if (tab > monthWeeks) tab = monthWeeks
         render()
     }
 
@@ -443,22 +628,22 @@ class MainActivity : ComponentActivity() {
         handler.postDelayed(saveRowsTask, 500)
     }
 
-    private fun items(): List<Planner.Item> =
-        rows.filter { it.name.isNotBlank() }.map { Planner.Item(it.name, qtyOf(it), it.weeksSel, it.have) }
+    private fun items(rs: List<Row> = rows, w: Int = weeks): List<Planner.Item> =
+        rs.filter { it.name.isNotBlank() }.map { Planner.Item(it.name, qtyOf(it, w), it.weeksSel, it.have) }
 
     private fun hasCalc(r: Row) = (r.perPack ?: 0.0) > 0 && (r.perDay ?: 0.0) > 0
 
     /** Menge der Zeile; mit Packungsrechner: aufgerundete Packungen für den Zeitraum. */
-    private fun qtyOf(r: Row): Int {
+    private fun qtyOf(r: Row, w: Int = weeks): Int {
         if (!hasCalc(r)) return r.qty
-        val days = r.days ?: (weeks * 7)
+        val days = r.days ?: (w * 7)
         return Math.ceil(r.perDay!! * days / r.perPack!! - 1e-9).toInt().coerceAtLeast(1)
     }
 
     private fun fmt(d: Double): String =
         if (d == Math.floor(d)) d.toLong().toString() else String.format(java.util.Locale.GERMANY, "%.1f", d)
 
-    private fun entries(): List<Planner.Entry> = Planner.split(items(), weeks)
+    private fun entries(rs: List<Row> = rows, w: Int = weeks): List<Planner.Entry> = Planner.split(items(rs, w), w)
 
     private fun saveChecked() = commit()
 
@@ -481,6 +666,7 @@ class MainActivity : ComponentActivity() {
         content.removeAllViews()
         if (tab == 0) {
             renderRows()
+            renderWeekToggle()
             updateMonthStats()
             content.addView(monthView, FrameLayout.LayoutParams(MATCH, MATCH))
             if (fRow != null && fField != null) {
@@ -495,13 +681,13 @@ class MainActivity : ComponentActivity() {
 
     private fun renderTabs() {
         tabBar.removeAllViews()
-        val all = entries()
-        for (i in 0..weeks) {
+        val all = entries(monthRows, monthWeeks) // die Reiter zeigen immer den laufenden Monat
+        for (i in 0..monthWeeks) {
             val label: String
             val sub: String
             if (i == 0) {
                 label = "Monat"
-                sub = "${Planner.merge(items()).size}"
+                sub = "${Planner.merge(items(monthRows, monthWeeks)).size}"
             } else {
                 val wk = all.filter { it.week == i }
                 val open = wk.count { !isDone(it) }
@@ -520,6 +706,7 @@ class MainActivity : ComponentActivity() {
                 background = rounded(if (selected) blue else card, 12)
                 setOnClickListener {
                     if (tab == 0) saveRows()
+                    closeEditor()
                     tab = i
                     prefs.edit().putInt("tab", tab).apply()
                     render()
@@ -541,10 +728,26 @@ class MainActivity : ComponentActivity() {
         }
         scroll.addView(col)
 
-        col.addView(title("Was brauchen wir diesen Monat?"))
-        monthSyncLine = syncLineView()
-        col.addView(monthSyncLine)
-        col.addView(small(
+        val editing = editId?.let { template(it) }
+        if (editing != null) {
+            monthSyncLine = null
+            col.addView(small("Gespeicherte Liste bearbeiten").apply { setTextColor(blue); typeface = Typeface.DEFAULT_BOLD })
+            col.addView(title(editing.optString("name")))
+            col.addView(small("Änderungen werden automatisch gespeichert. Dein laufender Monat bleibt unverändert, bis du diese Liste lädst.")
+                .apply { setPadding(0, dp(4), 0, dp(12)) })
+            col.addView(button("Fertig") { closeEditor(); render() }.apply { setTextColor(white) })
+            col.addView(View(this), LinearLayout.LayoutParams(MATCH, dp(14)))
+        } else {
+            col.addView(title("Was brauchen wir diesen Monat?"))
+            monthSyncLine = syncLineView()
+            col.addView(monthSyncLine)
+            col.addView(button("Gespeicherte Listen") { savedDialog() }.apply {
+                setTextColor(white)
+                (layoutParams as? LinearLayout.LayoutParams)?.topMargin = dp(4)
+            })
+            col.addView(View(this), LinearLayout.LayoutParams(MATCH, dp(8)))
+        }
+        if (editing == null) col.addView(small(
             "Menge und Artikel eintragen, die Menge wird auf die Wochen verteilt.\n" +
             "„da“ = schon zuhause (wird von Woche 1 abgezogen).\n" +
             "„Woche“ antippen = nur bestimmte Wochen, z. B. W3+4. Artikel leeren = löschen.\n" +
@@ -559,7 +762,7 @@ class MainActivity : ComponentActivity() {
         head.addView(View(this), LinearLayout.LayoutParams(dp(HANDLE_W), 1))
         head.addView(colHead("Menge"), LinearLayout.LayoutParams(dp(QTY_W), WRAP))
         head.addView(colHead("Artikel"), LinearLayout.LayoutParams(0, WRAP, 1f).apply { leftMargin = dp(GAP) })
-        head.addView(colHead("da"), LinearLayout.LayoutParams(dp(HAVE_W), WRAP).apply { leftMargin = dp(GAP) })
+        if (editing == null) head.addView(colHead("da"), LinearLayout.LayoutParams(dp(HAVE_W), WRAP).apply { leftMargin = dp(GAP) })
         head.addView(colHead("Woche"), LinearLayout.LayoutParams(dp(WEEK_W), WRAP).apply { leftMargin = dp(GAP) })
         col.addView(head)
 
@@ -584,6 +787,7 @@ class MainActivity : ComponentActivity() {
         row.addView(weekToggle)
         col.addView(row)
         renderWeekToggle()
+        if (editing != null) return scroll
 
         col.addView(button("Neuer Monat – alles leeren") {
             AlertDialog.Builder(this, android.R.style.Theme_Material_Dialog_Alert)
@@ -694,7 +898,7 @@ class MainActivity : ComponentActivity() {
         v.addView(handle, LinearLayout.LayoutParams(dp(HANDLE_W), dp(48)))
         v.addView(qty, LinearLayout.LayoutParams(dp(QTY_W), dp(48)))
         v.addView(name, LinearLayout.LayoutParams(0, dp(48), 1f).apply { leftMargin = dp(GAP) })
-        v.addView(have, LinearLayout.LayoutParams(dp(HAVE_W), dp(48)).apply { leftMargin = dp(GAP) })
+        if (editId == null) v.addView(have, LinearLayout.LayoutParams(dp(HAVE_W), dp(48)).apply { leftMargin = dp(GAP) })
         v.addView(week, LinearLayout.LayoutParams(dp(WEEK_W), dp(48)).apply { leftMargin = dp(GAP) })
         wrap.addView(v)
 
@@ -894,8 +1098,7 @@ class MainActivity : ComponentActivity() {
                 background = rounded(if (sel) blue else card, 10)
                 setOnClickListener {
                     weeks = n
-                    prefs.edit().putInt("weeks", n).apply()
-                    if (tab > weeks) tab = weeks
+                    if (tab > monthWeeks) tab = monthWeeks
                     renderWeekToggle()
                     saveRows()
                     render()

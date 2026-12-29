@@ -21,8 +21,8 @@ android {
         applicationId = "de.seba.einkauf"
         minSdk = 28
         targetSdk = 34
-        versionCode = 8
-        versionName = "3.0"
+        versionCode = 9
+        versionName = "3.1"
     }
 
     buildTypes {

@@ -60,6 +60,7 @@
 
   /* Monatsliste */
   .cols, .row { display: grid; grid-template-columns: 26px 48px minmax(0, 1fr) 42px 54px; gap: 6px; align-items: center; }
+  .cols.nohave, .row.nohave { grid-template-columns: 26px 48px minmax(0, 1fr) 54px; }
   .cols { color: var(--dim); font-size: 11px; letter-spacing: .08em; text-transform: uppercase; margin: 12px 0 6px; }
   .cols span { text-align: center; } .cols span.l { text-align: left; padding-left: 10px; }
   .item { background: var(--bg); padding: 3px 0; position: relative; touch-action: pan-y; }
@@ -89,6 +90,8 @@
     display: block; width: 100%; margin-top: 28px; padding: 14px; border-radius: 12px;
     background: none; border: 1px solid var(--line); color: var(--grey); font-size: 15px; cursor: pointer;
   }
+  .outline.top { margin: 4px 0 14px; padding: 12px; color: var(--text); }
+  .eyebrow { color: var(--blue); font-size: 13px; font-weight: 700; margin-top: 8px; }
   .dragging { z-index: 3; opacity: .92; box-shadow: 0 8px 24px rgba(0,0,0,.5); }
 
   /* Wochenliste */
@@ -122,6 +125,7 @@
   .sheet h2 { font-size: 19px; margin: 0 0 6px; overflow-wrap: anywhere; }
   .sheet p { color: var(--grey); font-size: 14px; margin: 0 0 10px; }
   .sheet .opt { display: block; width: 100%; text-align: left; background: none; border: 0; border-bottom: 1px solid var(--line); padding: 15px 2px; font-size: 17px; cursor: pointer; }
+  .sheet .opt small { display: block; color: var(--grey); font-size: 13px; }
   .sheet .opt:last-of-type { border-bottom: 0; }
   .sheet label.lbl { display: block; color: var(--grey); font-size: 13px; margin: 12px 0 4px; }
   .sheet input.fld, .sheet textarea { width: 100%; height: 48px; border: 0; border-radius: 10px; background: var(--card); padding: 0 12px; font-size: 18px; outline: none; }

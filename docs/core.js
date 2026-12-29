@@ -90,11 +90,12 @@
   //   order:   { ids:[..], t },
   //   checked: { key: {v:bool, t} },
   //   bought:  { key: {n:int, t} },
-  //   weeks:   { v:4|5, t } }
+  //   weeks:   { v:4|5, t },
+  //   templates: { id: {name, weeks:4|5, items:[{id,name,qty,weeks,perPack,perDay,days}], created, del, t} } }  (gespeicherte Listen)
   // Jeder Eintrag trägt seinen Änderungszeitpunkt t; beim Zusammenführen gewinnt der neuere.
 
   function emptyDoc() {
-    return { v: 1, items: {}, order: { ids: [], t: 0 }, checked: {}, bought: {}, weeks: { v: 4, t: 0 } };
+    return { v: 1, items: {}, order: { ids: [], t: 0 }, checked: {}, bought: {}, weeks: { v: 4, t: 0 }, templates: {} };
   }
 
   function canon(x) {
@@ -128,6 +129,10 @@
     for (const id of Object.keys(items)) {
       if (items[id].del && now - (items[id].t || 0) > KEEP_TOMBSTONES_MS) delete items[id];
     }
+    const templates = mergeMap(a.templates, b.templates);
+    for (const id of Object.keys(templates)) {
+      if (templates[id].del && now - (templates[id].t || 0) > KEEP_TOMBSTONES_MS) delete templates[id];
+    }
     const order = newer(a.order, b.order) || { ids: [], t: 0 };
     const doc = {
       v: 1,
@@ -136,6 +141,7 @@
       checked: mergeMap(a.checked, b.checked),
       bought: mergeMap(a.bought, b.bought),
       weeks: newer(a.weeks, b.weeks) || { v: 4, t: 0 },
+      templates,
     };
     return doc;
   }
@@ -162,6 +168,34 @@
 
   function liveItems(doc) {
     return normalizeOrder(doc.order.ids, doc.items).map(id => Object.assign({ id }, doc.items[id]));
+  }
+
+  // ---------- Gespeicherte Listen ----------
+  function savedLists(doc) {
+    return Object.keys(doc.templates || {}).filter(id => !doc.templates[id].del)
+      .map(id => Object.assign({ id }, doc.templates[id]))
+      .sort((a, b) => ((a.created || 0) - (b.created || 0)) || (a.id < b.id ? -1 : 1));
+  }
+
+  // Artikel eines Docs als Vorlage (ohne "schon da", ohne Haken)
+  function toTemplateItems(doc) {
+    return liveItems(doc).filter(it => normalize(it.name)).map(it => {
+      const o = { id: it.id, name: it.name, qty: it.qty || 1, weeks: it.weeks || [] };
+      for (const k of ['perPack', 'perDay', 'days']) if (it[k] != null) o[k] = it[k];
+      return o;
+    });
+  }
+
+  // Vorlage als eigenständiges kleines Doc (zum Bearbeiten)
+  function templateDoc(tpl) {
+    const d = emptyDoc();
+    for (const it of tpl.items || []) {
+      d.items[it.id] = Object.assign({ have: 0, t: 1 }, it);
+      delete d.items[it.id].id;
+      d.order.ids.push(it.id);
+    }
+    d.weeks = { v: tpl.weeks === 5 ? 5 : 4, t: 1 };
+    return d;
   }
 
   function entries(doc) {
@@ -197,6 +231,7 @@
 
   root.EK = {
     normalize, key, split, label, parseLine, emptyDoc, canon, mergeDocs, normalizeOrder,
+    savedLists, toTemplateItems, templateDoc,
     qtyOf, liveItems, entries, isChecked, boughtOf, isDone, encodeConnect, decodeConnect,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

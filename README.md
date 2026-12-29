@@ -20,6 +20,12 @@ Jede Zeile hat eigene Felder: **Menge | Artikel | da | Woche**.
 
 „Woche“ antippen öffnet eine Auswahl zum Ankreuzen (beliebige Kombination, „Alle“ = automatisch). Artikel leeren = Zeile löschen.
 
+## Gespeicherte Listen
+Im Tab Monat auf **Gespeicherte Listen** tippen: aktuelle Monatsliste unter einem Namen speichern und später wieder laden.
+Eine gespeicherte Liste antippen → *Als Monatsliste laden*, *Bearbeiten*, *Mit aktueller Monatsliste überschreiben*, *Kopieren*, *Umbenennen*, *Löschen*.
+Beim Laden wird der laufende Monat ersetzt, Haken und „da“ sind danach leer. Beim Bearbeiten bleibt der laufende Monat unverändert.
+Gespeicherte Listen werden mit abgeglichen und stehen auf beiden Handys.
+
 ## Wochenlisten
 **Tippen** = abhaken. **Lange drücken** öffnet:
 - *Nur teilweise gekauft …*: z. B. 4 von 6 bekommen, dann bleiben 2 in dieser Woche offen

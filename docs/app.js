@@ -16,7 +16,11 @@
   let lastType = 0;
 
   const now = () => Date.now();
-  const weeks = () => (doc.weeks.v === 5 ? 5 : 4);
+  // Beim Bearbeiten einer gespeicherten Liste arbeiten die Zeilen auf einer eigenen Kopie (edit.d)
+  let edit = null; // { id, d, t }
+  const D = () => (edit ? edit.d : doc);
+  const weeksOf = d => (d.weeks.v === 5 ? 5 : 4);
+  const weeks = () => weeksOf(D());
   const uid = () => (crypto.randomUUID ? crypto.randomUUID() : 'i' + now().toString(36) + Math.random().toString(36).slice(2, 10));
 
   // Verbindungs-Code aus dem Link (#EK1-…)
@@ -30,33 +34,42 @@
   })();
 
   // ---------- Änderungen (jede mit Zeitstempel für den Abgleich) ----------
-  function save() { store(LS.doc, doc); scheduleSync(700); }
+  function save() {
+    if (edit) writeEdit();
+    store(LS.doc, doc); scheduleSync(700);
+  }
+  function writeEdit() {
+    const old = doc.templates[edit.id];
+    if (!old || old.del) return;
+    edit.t = now();
+    doc.templates[edit.id] = Object.assign({}, old, { weeks: weeksOf(edit.d), items: EK.toTemplateItems(edit.d), t: edit.t });
+  }
 
   function touchItem(id, patch) {
-    const prev = doc.items[id];
+    const prev = D().items[id];
     const isNew = !prev || prev.del;
     const base = isNew ? { name: '', qty: 1, have: 0, weeks: [] } : prev;
     const next = Object.assign({}, base, patch, { t: now() });
     delete next.del;
     for (const k of Object.keys(next)) if (next[k] === undefined) delete next[k];
-    doc.items[id] = next;
+    D().items[id] = next;
     if (isNew) {
-      const ids = EK.normalizeOrder(doc.order.ids, doc.items).filter(x => x !== id);
-      doc.order = { ids: ids.concat(id), t: now() };
+      const ids = EK.normalizeOrder(D().order.ids, D().items).filter(x => x !== id);
+      D().order = { ids: ids.concat(id), t: now() };
     }
     save();
   }
   function deleteItem(id) {
-    doc.items[id] = { del: true, t: now() };
-    doc.order = { ids: doc.order.ids.filter(x => x !== id), t: doc.order.t };
+    D().items[id] = { del: true, t: now() };
+    D().order = { ids: D().order.ids.filter(x => x !== id), t: D().order.t };
     save();
   }
   function setChecked(k, v) { doc.checked[k] = { v: !!v, t: now() }; }
   function setBought(k, n) { doc.bought[k] = { n: n, t: now() }; }
-  function setOrder(ids) { doc.order = { ids: ids, t: now() }; save(); }
+  function setOrder(ids) { D().order = { ids: ids, t: now() }; save(); }
   function itemsNamed(name) {
     const n = EK.normalize(name).toLowerCase();
-    return EK.liveItems(doc).filter(it => EK.normalize(it.name).toLowerCase() === n);
+    return EK.liveItems(D()).filter(it => EK.normalize(it.name).toLowerCase() === n);
   }
 
   // ---------- kleine DOM-Hilfen ----------
@@ -270,7 +283,7 @@
 
   function renderTabs() {
     const all = EK.entries(doc);
-    const W = weeks();
+    const W = weeksOf(doc);
     if (ui.tab > W) ui.tab = W;
     $tabs.replaceChildren();
     for (let i = 0; i <= W; i++) {
@@ -283,7 +296,7 @@
       }
       $tabs.append(h('button', {
         class: 'tab' + (i === 0 ? ' month' : '') + (i === ui.tab ? ' on' : ''),
-        onclick: () => { ui.tab = i; store(LS.ui, ui); render(); window.scrollTo(0, 0); },
+        onclick: () => { edit = null; ui.tab = i; store(LS.ui, ui); render(); window.scrollTo(0, 0); },
       }, label, h('small', { text: String(sub) })));
     }
   }
@@ -303,33 +316,37 @@
   function monthView() {
     const W = weeks();
     const root = h('div');
-    root.append(h('h1', { text: 'What do we need this month?' }), syncLine());
-    root.append(h('div', { class: 'muted' },
+    if (edit) {
+      root.append(h('div', { class: 'eyebrow', text: 'Editing saved list' }), h('h1', { text: doc.templates[edit.id].name }),
+        h('div', { class: 'muted', style: 'margin-bottom:12px', text: 'Changes are saved automatically. Your current month stays as it is until you load this list.' }),
+        h('button', { class: 'outline top', text: 'Done', onclick: closeEdit }));
+    } else {
+      root.append(h('h1', { text: 'What do we need this month?' }), syncLine(),
+        h('button', { class: 'outline top', text: 'Saved lists', onclick: savedDialog }));
+    }
+    if (!edit) root.append(h('div', { class: 'muted' },
       'Enter quantity and item – the quantity is split across the weeks. “have” = already at home. ',
       'Tap “Week” = only certain weeks. Tap ≡ = menu (pack calculator, delete), drag ≡ = reorder.'));
-    root.append(h('div', { class: 'cols' }, h('span'), h('span', { text: 'Qty' }), h('span', { class: 'l', text: 'Item' }), h('span', { text: 'Have' }), h('span', { text: 'Week' })));
+    root.append(h('div', { class: 'cols' + (edit ? ' nohave' : '') }, h('span'), h('span', { text: 'Qty' }), h('span', { class: 'l', text: 'Item' }), edit ? null : h('span', { text: 'Have' }), h('span', { text: 'Week' })));
 
     const list = h('div', { id: 'rows' });
-    const items = EK.liveItems(doc);
+    const items = EK.liveItems(D());
     for (const it of items) list.append(rowEl(it, list));
     list.append(newRowEl(list));
     root.append(list);
 
     root.append(h('div', { class: 'stats', id: 'stats', text: statsText() }));
     const seg = n => h('button', { class: 'seg' + (W === n ? ' on' : ''), text: n + ' weeks', onclick: () => {
-      doc.weeks = { v: n, t: now() }; save(); render();
+      D().weeks = { v: n, t: now() }; save(); render();
     } });
     root.append(h('div', { class: 'line' }, h('span', { class: 'grow', text: 'Split across' }), seg(4), seg(5)));
+    if (edit) return root;
     root.append(h('button', { class: 'outline', text: 'New month – clear everything', onclick: () => {
       sheet((box, close) => {
         box.append(h('h2', { text: 'Start a new month?' }),
           h('p', { text: 'The month list and all check marks will be deleted – on the other phone too.' }),
           h('div', { class: 'btns' }, h('button', { text: 'Cancel', onclick: close }), h('button', { class: 'pri', text: 'Clear', onclick: () => {
-            const t = now();
-            for (const id of Object.keys(doc.items)) if (!doc.items[id].del) doc.items[id] = { del: true, t };
-            for (const k of Object.keys(doc.checked)) if (doc.checked[k].v) doc.checked[k] = { v: false, t };
-            for (const k of Object.keys(doc.bought)) if (doc.bought[k].n) doc.bought[k] = { n: 0, t };
-            doc.order = { ids: [], t };
+            clearMonth(now());
             save(); close(); render();
           } })));
       });
@@ -337,10 +354,116 @@
     return root;
   }
 
+  function clearMonth(t) {
+    for (const id of Object.keys(doc.items)) if (!doc.items[id].del) doc.items[id] = { del: true, t };
+    for (const k of Object.keys(doc.checked)) if (doc.checked[k].v) doc.checked[k] = { v: false, t };
+    for (const k of Object.keys(doc.bought)) if (doc.bought[k].n) doc.bought[k] = { n: 0, t };
+    doc.order = { ids: [], t };
+  }
+
+  // ----- Gespeicherte Listen -----
+  const count = n => n + (n === 1 ? ' item' : ' items');
+
+  function savedDialog() {
+    sheet((box, close) => {
+      box.append(h('h2', { text: 'Saved lists' }));
+      const lists = EK.savedLists(doc);
+      if (!lists.length) box.append(h('p', { text: 'Nothing saved yet. Save the current month list to load it again next month.' }));
+      for (const l of lists) box.append(h('button', { class: 'opt', onclick: () => { close(); listMenu(l.id); } },
+        l.name, h('small', { text: count((l.items || []).length) })));
+      const n = EK.toTemplateItems(doc).length;
+      box.append(h('div', { class: 'btns' }, h('button', { text: 'Close', onclick: close }),
+        n ? h('button', { class: 'pri', text: 'Save current list …', onclick: () => {
+          close();
+          nameDialog('Save current list', '', null, name => {
+            doc.templates[uid()] = { name, weeks: weeksOf(doc), items: EK.toTemplateItems(doc), created: now(), t: now() };
+            save(); toast('Saved');
+          });
+        } }) : null));
+    });
+  }
+
+  function listMenu(id) {
+    const l = doc.templates[id];
+    if (!l || l.del) return;
+    const opts = [
+      ['Load as month list …', () => confirmDialog('Load “' + l.name + '”?',
+        'This replaces the current month list on both phones. Check marks and “have” start empty.', 'Load', () => loadList(id))],
+      ['Edit', () => openEdit(id)],
+    ];
+    if (EK.toTemplateItems(doc).length) opts.push(['Overwrite with current month list …', () => confirmDialog('Overwrite “' + l.name + '”?',
+      'The saved list is replaced by the current month list (' + count(EK.toTemplateItems(doc).length) + ').', 'Overwrite', () => {
+        doc.templates[id] = Object.assign({}, doc.templates[id], { weeks: weeksOf(doc), items: EK.toTemplateItems(doc), t: now() });
+        save(); toast('Saved');
+      })]);
+    opts.push(['Duplicate …', () => nameDialog('Duplicate list', l.name + ' 2', null, name => {
+      doc.templates[uid()] = Object.assign({}, l, { name, created: now(), t: now() }); save(); toast('Saved');
+    })]);
+    opts.push(['Rename …', () => nameDialog('Rename list', l.name, id, name => {
+      doc.templates[id] = Object.assign({}, doc.templates[id], { name, t: now() }); save();
+    })]);
+    opts.push(['Delete …', () => confirmDialog('Delete “' + l.name + '”?', 'The saved list is deleted on both phones. The current month stays.', 'Delete', () => {
+      doc.templates[id] = { del: true, t: now() }; save();
+    })]);
+    menu(l.name, opts);
+  }
+
+  function loadList(id) {
+    const l = doc.templates[id];
+    if (!l || l.del) return;
+    const t = now();
+    clearMonth(t);
+    for (const it of l.items || []) {
+      const nid = uid();
+      const o = Object.assign({}, it, { have: 0, t });
+      delete o.id;
+      doc.items[nid] = o;
+      doc.order.ids.push(nid);
+    }
+    if (weeksOf(doc) !== (l.weeks === 5 ? 5 : 4)) doc.weeks = { v: l.weeks === 5 ? 5 : 4, t };
+    save(); render(); toast('Loaded');
+  }
+
+  function openEdit(id) {
+    const l = doc.templates[id];
+    if (!l || l.del) return;
+    edit = { id, d: EK.templateDoc(l), t: l.t };
+    pendingNew = { qty: '', have: '', weeks: [] };
+    ui.tab = 0; render(); window.scrollTo(0, 0);
+  }
+  function closeEdit() {
+    edit = null;
+    pendingNew = { qty: '', have: '', weeks: [] };
+    render(); window.scrollTo(0, 0);
+  }
+
+  function confirmDialog(title, message, okLabel, onOk) {
+    sheet((box, close) => box.append(h('h2', { text: title }), h('p', { text: message }),
+      h('div', { class: 'btns' }, h('button', { text: 'Cancel', onclick: close }),
+        h('button', { class: 'pri', text: okLabel, onclick: () => { close(); onOk(); } }))));
+  }
+
+  function nameDialog(title, initial, ownId, onOk) {
+    sheet((box, close) => {
+      const inp = h('input', { class: 'fld', type: 'text', value: initial, placeholder: 'e.g. Standard month', autocapitalize: 'sentences', enterKeyHint: 'done' });
+      const msg = h('p', { style: 'margin-top:8px' });
+      const ok = () => {
+        const name = EK.normalize(inp.value);
+        if (!name) { msg.textContent = 'Enter a name.'; return; }
+        if (EK.savedLists(doc).some(x => x.id !== ownId && x.name.toLowerCase() === name.toLowerCase())) { msg.textContent = 'There is already a list with this name.'; return; }
+        close(); onOk(name);
+      };
+      inp.addEventListener('keydown', e => { if (e.key === 'Enter') ok(); });
+      box.append(h('h2', { text: title }), inp, msg,
+        h('div', { class: 'btns' }, h('button', { text: 'Cancel', onclick: close }), h('button', { class: 'pri', text: 'Save', onclick: ok })));
+      setTimeout(() => { inp.focus(); inp.select(); }, 50);
+    });
+  }
+
   function statsText() {
-    const n = EK.liveItems(doc).filter(it => EK.normalize(it.name)).length;
+    const n = EK.liveItems(D()).filter(it => EK.normalize(it.name)).length;
     if (!n) return 'Nothing added yet.';
-    const all = EK.entries(doc);
+    const all = EK.entries(D());
     const per = [];
     for (let w = 1; w <= weeks(); w++) per.push('W' + w + ': ' + all.filter(e => e.week === w && !e.covered).length);
     return n + (n === 1 ? ' item' : ' items') + '  →  ' + per.join('  ·  ');
@@ -368,7 +491,7 @@
       value: String(EK.qtyOf(it, W)), 'data-id': it.id, 'data-f': 'qty', 'aria-label': 'Quantity',
       oninput: () => {
         const n = Math.max(1, parseInt(qty.value, 10) || 1);
-        const cur = doc.items[it.id];
+        const cur = D().items[it.id];
         const patch = { qty: n };
         if (cur.perPack && cur.perDay && n !== EK.qtyOf(cur, weeks())) {
           Object.assign(patch, { perPack: undefined, perDay: undefined, days: undefined });
@@ -395,19 +518,19 @@
     const wl = weeksLabel(it.weeks);
     const chip = h('button', { class: 'chip' + (wl !== 'auto' ? ' set' : '') + (wl.length > 5 ? ' small' : ''), text: wl, 'aria-label': 'Weeks',
       onclick: () => weeksDialog(it.name || 'Weeks', it.weeks || [], sel => touchItem(it.id, { weeks: sel })) });
-    el.append(h('div', { class: 'row' }, handle, qty, name, have, chip));
+    el.append(h('div', { class: 'row' + (edit ? ' nohave' : '') }, handle, qty, name, edit ? null : have, chip));
     if (calc) {
       el.append(h('div', { class: 'calcnote', text:
         fmt(it.perDay) + ' per day × ' + (it.days || W * 7) + ' days ÷ ' + fmt(it.perPack) + ' per pack = ' + EK.qtyOf(it, W) + ' packs',
-        onclick: () => calcDialog(doc.items[it.id] ? Object.assign({ id: it.id }, doc.items[it.id]) : it) }));
+        onclick: () => calcDialog(D().items[it.id] ? Object.assign({ id: it.id }, D().items[it.id]) : it) }));
     }
     attachDrag(handle, el, () => [...list.querySelectorAll('.item[data-live]')], (from, to) => {
-      const ids = EK.liveItems(doc).map(x => x.id);
+      const ids = EK.liveItems(D()).map(x => x.id);
       const [m] = ids.splice(from, 1);
       ids.splice(to, 0, m);
       setOrder(ids); render();
     }, () => {
-      const cur = Object.assign({ id: it.id }, doc.items[it.id]);
+      const cur = Object.assign({ id: it.id }, D().items[it.id]);
       menu(cur.name || 'Row', [
         ['Pack calculator …', () => calcDialog(cur)],
         ['Choose weeks …', () => weeksDialog(cur.name || 'Weeks', cur.weeks || [], sel => touchItem(it.id, { weeks: sel }))],
@@ -450,7 +573,7 @@
     const wl = weeksLabel(pendingNew.weeks);
     const chip = h('button', { class: 'chip' + (wl !== 'auto' ? ' set' : ''), text: wl, 'aria-label': 'Weeks',
       onclick: () => weeksDialog('New item', pendingNew.weeks, sel => { pendingNew.weeks = sel; }) });
-    el.append(h('div', { class: 'row' }, h('div', { class: 'handle' }), qty, name, have, chip));
+    el.append(h('div', { class: 'row' + (edit ? ' nohave' : '') }, h('div', { class: 'handle' }), qty, name, edit ? null : have, chip));
     return el;
   }
 
@@ -583,6 +706,11 @@
     if (EK.canon(next) === EK.canon(doc)) return;
     doc = next;
     store(LS.doc, doc);
+    if (edit) {
+      const l = doc.templates[edit.id];
+      if (!l || l.del) edit = null; // auf dem anderen Handy gelöscht
+      else if (l.t !== edit.t) edit = { id: edit.id, d: EK.templateDoc(l), t: l.t };
+    }
     if (!openSheet) render(); else refreshCounts();
   }
 

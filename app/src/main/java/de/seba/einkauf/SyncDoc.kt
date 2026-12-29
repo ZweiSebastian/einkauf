@@ -14,7 +14,8 @@ import java.net.URL
  *   order:   { ids:[..], t },
  *   checked: { key: {v:bool, t} },
  *   bought:  { key: {n:int, t} },
- *   weeks:   { v:4|5, t } }
+ *   weeks:   { v:4|5, t },
+ *   templates: { id: {name, weeks:4|5, items:[{id,name,qty,weeks,perPack,perDay,days}], created, del, t} } }  (gespeicherte Listen)
  * Jeder Eintrag trägt seinen Änderungszeitpunkt t; beim Zusammenführen gewinnt der neuere.
  */
 object SyncDoc {
@@ -28,6 +29,7 @@ object SyncDoc {
         .put("checked", JSONObject())
         .put("bought", JSONObject())
         .put("weeks", JSONObject().put("v", 4).put("t", 0))
+        .put("templates", JSONObject())
 
     fun copy(o: JSONObject): JSONObject = JSONObject(o.toString())
 
@@ -73,6 +75,11 @@ object SyncDoc {
             val it = items.getJSONObject(id)
             if (it.optBoolean("del") && now - t(it) > KEEP_TOMBSTONES_MS) items.remove(id)
         }
+        val templates = mergeMap(a.optJSONObject("templates"), b.optJSONObject("templates"))
+        for (id in templates.keys().asSequence().toList()) {
+            val x = templates.getJSONObject(id)
+            if (x.optBoolean("del") && now - t(x) > KEEP_TOMBSTONES_MS) templates.remove(id)
+        }
         val order = newer(a.optJSONObject("order"), b.optJSONObject("order"))
         val ids = normalizeOrder(order?.optJSONArray("ids"), items)
         return JSONObject()
@@ -82,6 +89,14 @@ object SyncDoc {
             .put("checked", mergeMap(a.optJSONObject("checked"), b.optJSONObject("checked")))
             .put("bought", mergeMap(a.optJSONObject("bought"), b.optJSONObject("bought")))
             .put("weeks", newer(a.optJSONObject("weeks"), b.optJSONObject("weeks")) ?: JSONObject().put("v", 4).put("t", 0))
+            .put("templates", templates)
+    }
+
+    /** Gespeicherte Listen (id, Inhalt) in der Reihenfolge, in der sie angelegt wurden. */
+    fun savedLists(doc: JSONObject): List<Pair<String, JSONObject>> {
+        val all = doc.optJSONObject("templates") ?: return emptyList()
+        return all.keys().asSequence().map { it to all.getJSONObject(it) }.filter { !it.second.optBoolean("del") }.toList()
+            .sortedWith(compareBy({ it.second.optLong("created", 0L) }, { it.first }))
     }
 
     /** Reihenfolge: nur lebende Artikel; fehlende hinten anhängen (nach Zeit, dann id). */
